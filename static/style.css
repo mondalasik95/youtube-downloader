@@ -1336,3 +1336,61 @@ body::before {
 .noUi-handle::after, .noUi-handle::before {
   display: none; /* Hide the default inner lines */
 }
+
+/* --------------------------------------------------------------------------
+   Download options
+   -------------------------------------------------------------------------- */
+.options-section { display: none; margin: 1.5rem 0 2rem; }
+.options-section.visible { display: block; }
+.options-section h2,
+.queue-section h2 { font-size: 1.1rem; font-weight: 600; }
+.options-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 1.25rem;
+  margin-top: 1rem;
+}
+.option > label { display: block; margin-bottom: 0.4rem; font-size: 0.85rem; color: var(--text-secondary); }
+.option select { width: 100%; color: var(--text-primary); }
+.option select option { background: var(--bg-secondary); }
+.option p { margin-top: 0.4rem; font-size: 0.78rem; color: var(--text-secondary); }
+.size-info { display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; margin-top: 1.25rem; font-size: 0.85rem; color: var(--text-secondary); }
+.size-info:empty { display: none; }
+.size-info strong { color: var(--text-primary); font-weight: 600; margin-right: 0.25rem; }
+.size-warning, .size-warning strong { color: var(--badge-video-only); }
+#subtitle-lang { max-width: 260px; }
+
+/* --------------------------------------------------------------------------
+   Download queue
+   -------------------------------------------------------------------------- */
+.queue-section { margin: 1.5rem 0; }
+.queue-section.disconnected { opacity: 0.5; }
+.queue-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem; }
+.queue-header-actions, .queue-buttons, .file-buttons { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.queue-list { list-style: none; margin-top: 1rem; }
+.queue-row { display: flex; align-items: center; gap: 1rem; padding: 0.85rem 0; border-top: 1px solid var(--border-subtle); }
+.queue-thumb { width: 96px; height: 54px; object-fit: cover; border-radius: var(--radius-sm); flex-shrink: 0; background: var(--bg-input); }
+.queue-body { flex: 1; min-width: 0; }
+.queue-title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.queue-body .progress-bar-wrapper { height: 6px; margin: 0.45rem 0; }
+.queue-meta { font-size: 0.8rem; color: var(--text-secondary); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.queue-error .queue-meta { color: #f87171; }
+.queue-complete .queue-meta { color: var(--badge-video-audio); }
+.queue-buttons { flex-shrink: 0; }
+.history-card-file { margin-top: 0.3rem; font-size: 0.75rem; color: var(--text-secondary); overflow-wrap: anywhere; }
+.file-buttons { margin-top: 0.6rem; font-size: 0.78rem; color: var(--text-secondary); }
+
+/* --------------------------------------------------------------------------
+   Footer, updates and notices
+   -------------------------------------------------------------------------- */
+.app-footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem 1.5rem; margin-top: 2rem; font-size: 0.8rem; color: var(--text-secondary); overflow-wrap: anywhere; }
+.link-btn { background: none; border: none; font: inherit; color: var(--text-accent); text-decoration: underline; cursor: pointer; }
+.link-btn:disabled { cursor: default; opacity: 0.6; }
+.update-banner { align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 1rem; padding: 0.75rem 1rem; border: 1px solid var(--border-accent); border-radius: var(--radius-md); background: var(--bg-selected); font-size: 0.88rem; }
+.error-toast.notice { background: #1e293b; border-color: var(--border-accent); color: var(--text-primary); }
+
+@media (max-width: 640px) {
+  .queue-row { flex-wrap: wrap; }
+  .queue-body { flex-basis: calc(100% - 120px); }
+  .queue-buttons { width: 100%; }
+}

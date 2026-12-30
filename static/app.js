@@ -11,11 +11,10 @@ let selectedFormatId = null;
 let currentUrl = '';
 let activeFilter = 'all';
 let activeSort = 'resolution_desc';
-let progressSource = null;
+let jobs = [];
+let system = { file_manager: 'folder', is_local: true };
 let currentVideoInfo = null;
 let currentPlaylistEntries = [];
-let isDownloadingQueue = false;
-let currentTaskId = null;
 
 // ---------------------------------------------------------------------------
 // DOM references
@@ -92,19 +91,15 @@ const btnDownloadBest = $('btn-download-best');
 const btnDownloadMp4 = $('btn-download-mp4');
 const btnDownloadAudio = $('btn-download-audio');
 
-const progressSection = $('progress-section');
-const progressStatus = $('progress-status');
-const progressPercentage = $('progress-percentage');
-const progressBar = $('progress-bar');
-const progressSpeed = $('progress-speed');
-const progressEta = $('progress-eta');
-const progressDlStatus = $('progress-dl-status');
-const progressMessage = $('progress-message');
-const progressComplete = $('progress-complete');
-const progressCompleteText = $('progress-complete-text');
-const progressError = $('progress-error');
-const progressErrorText = $('progress-error-text');
-const btnCancelDownload = $('btn-cancel-download');
+const optionsSection = $('options-section');
+const maxQualitySelect = $('max-quality');
+const compatibilitySelect = $('compatibility');
+const removeSponsorsCheck = $('remove-sponsors');
+const sizeInfo = $('size-info');
+
+const queueSection = $('queue-section');
+const queueList = $('queue-list');
+const queueCount = $('queue-count');
 
 const mergeBtnVideoOnly = $('merge-btn-video-only');
 const mergeBtnMerge = $('merge-btn-merge');
@@ -120,21 +115,63 @@ const errorToastClose = $('error-toast-close');
 document.addEventListener('DOMContentLoaded', () => {
   checkDependencies();
   setupEventListeners();
+  connectQueue();
 });
 
 async function checkDependencies() {
   try {
-    const res = await fetch('/api/check-deps');
-    const data = await res.json();
-    const issues = [];
-    if (!data.ffmpeg) issues.push('FFmpeg is not installed. Run: brew install ffmpeg');
-    if (!data.ytdlp) issues.push('yt-dlp is not available.');
-    if (issues.length > 0) {
-      depBanner.textContent = '⚠️ ' + issues.join(' | ');
-      depBanner.classList.add('visible');
-    }
+    system = await api('/api/check-deps');
   } catch {
-    // Server might not be up yet
+    return; // Server might not be up yet
+  }
+  const issues = [];
+  if (!system.ffmpeg) issues.push(`FFmpeg is not installed. To install it: ${system.ffmpeg_hint}`);
+  if (!system.js_runtime) issues.push(`No JavaScript runtime found, so some formats may be missing. To install one: ${system.js_hint}`);
+  depBanner.textContent = '⚠️ ' + issues.join(' | ');
+  depBanner.classList.toggle('visible', issues.length > 0);
+
+  $('download-dir').textContent = `Saving to ${system.download_dir}`;
+  $('ytdlp-version').textContent = `yt-dlp ${system.ytdlp_version}`;
+  $('btn-update-ytdlp').style.display = system.is_local ? '' : 'none';
+  $('update-banner').style.display = system.ytdlp_outdated && system.is_local ? 'flex' : 'none';
+  renderQueue();
+}
+
+// Call the server. Throws an Error with a readable message if it fails.
+async function api(path, body, method = body === undefined ? 'GET' : 'POST') {
+  let res;
+  try {
+    res = await fetch(path, {
+      method,
+      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw new Error('Could not reach the app. Is it still running?');
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const detail = data.detail;
+    // Validation errors arrive as a list
+    const message = Array.isArray(detail) ? detail[0]?.msg?.replace(/^Value error, /, '') : detail?.error;
+    throw new Error(message || 'Something went wrong');
+  }
+  return data;
+}
+
+async function updateYtdlp() {
+  const buttons = [$('btn-update-ytdlp'), $('btn-update-banner')];
+  buttons.forEach(b => { b.disabled = true; b.textContent = 'Updating…'; });
+  try {
+    const result = await api('/api/ytdlp/update', {});
+    $('update-banner').style.display = 'none';
+    showNotice(result.restart_needed
+      ? `yt-dlp ${result.version} is installed. Close and start the app again to use it.`
+      : `yt-dlp ${result.version} is already the latest version.`);
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    buttons.forEach(b => { b.disabled = false; b.textContent = 'Update yt-dlp'; });
   }
 }
 
@@ -173,9 +210,9 @@ function setupEventListeners() {
   btnDownloadMp4.addEventListener('click', () => startDownload('best_mp4'));
   btnDownloadAudio.addEventListener('click', () => startDownload('audio_only'));
   
-  btnDownloadPlaylist.addEventListener('click', () => downloadPlaylistQueue('best_mp4'));
+  btnDownloadPlaylist.addEventListener('click', () => downloadPlaylist('best_mp4'));
   if (btnDownloadPlaylistMp3) {
-    btnDownloadPlaylistMp3.addEventListener('click', () => downloadPlaylistQueue('audio_only'));
+    btnDownloadPlaylistMp3.addEventListener('click', () => downloadPlaylist('audio_only'));
   }
 
   checkAllPlaylist.addEventListener('change', (e) => {
@@ -190,16 +227,13 @@ function setupEventListeners() {
     }
   });
   
-  btnCancelDownload.addEventListener('click', async () => {
-    if (!currentTaskId) return;
-    btnCancelDownload.disabled = true;
-    btnCancelDownload.textContent = "Cancelling...";
-    try {
-      await fetch(`/api/download/cancel/${currentTaskId}`, { method: 'POST' });
-    } catch (e) {
-      console.error(e);
-    }
-  });
+  $('btn-cancel-all').addEventListener('click', () => jobAction('/api/jobs/cancel-all'));
+  $('btn-clear-finished').addEventListener('click', () => jobAction('/api/jobs/clear'));
+  $('btn-update-ytdlp').addEventListener('click', updateYtdlp);
+  $('btn-update-banner').addEventListener('click', updateYtdlp);
+
+  [maxQualitySelect, compatibilitySelect, removeSponsorsCheck, audioLangSelect]
+    .forEach(el => el.addEventListener('change', updateSizeInfo));
 
   mergeBtnVideoOnly.addEventListener('click', () => {
     closeMergeModal();
@@ -265,16 +299,22 @@ async function loadHistory() {
         const el = document.createElement('div');
         el.className = 'history-card';
         el.innerHTML = `
-          <img src="${item.thumbnail}" alt="Thumbnail" onerror="this.src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 9%22><rect width=%2216%22 height=%229%22 fill=%22%23222%22/></svg>'">
+          <img src="${escapeHtml(item.thumbnail)}" alt="" onerror="this.src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 9%22><rect width=%2216%22 height=%229%22 fill=%22%23222%22/></svg>'">
           <div class="history-card-body">
             <div class="history-card-title">${escapeHtml(item.title)}</div>
             <div class="history-card-meta">${escapeHtml(item.download_date)}</div>
+            <div class="history-card-file" title="${escapeHtml(item.filepath)}">${escapeHtml(fileName(item.filepath))}</div>
+            <div class="file-buttons"></div>
             <button class="btn btn-sm btn-primary redownload-btn" data-url="${escapeHtml(item.url)}" style="margin-top: 10px; width: 100%;">
               ⬇ Redownload
             </button>
           </div>
         `;
         
+        const fileButtons = el.querySelector('.file-buttons');
+        if (item.exists) addFileButtons(fileButtons, item.filepath);
+        else fileButtons.textContent = 'File moved or deleted';
+
         // Attach redownload click
         el.querySelector('.redownload-btn').addEventListener('click', (e) => {
           const url = e.target.dataset.url;
@@ -304,42 +344,30 @@ async function handleFetch() {
     return;
   }
   
-  let url = inputVal;
-  if (!isValidYouTubeUrl(url)) {
-    url = `ytsearch20:${url}`;
-  }
+  const url = looksLikeLink(inputVal) ? inputVal : `ytsearch20:${inputVal}`;
 
   currentUrl = url;
   setFetchLoading(true);
   hideAllSections();
 
   try {
-    const res = await fetch('/api/info', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url }),
-    });
+    const data = await api('/api/info', { url });
 
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: { error: 'Unknown error' } }));
-      const detail = err.detail || err;
-      throw new Error(detail.error || 'Failed to fetch video information');
-    }
-
-    const data = await res.json();
-    
     if (data.extractor === 'youtube:search' || data.id?.startsWith('ytsearch')) {
       displaySearchResults(data);
       showSearchResultsSection();
     } else if (data.entries) {
-      // Playlist
+      // Playlist or channel
+      currentVideoInfo = null;
       displayPlaylistInfo(data);
+      updateSizeInfo();
       currentPlaylistEntries = data.entries;
       showPlaylistSections();
     } else {
       // Single Video
       currentVideoInfo = data;
       displayVideoInfo(data);
+      updateSizeInfo();
       allFormats = data.formats || [];
       selectedFormatId = null;
       btnDownloadSelected.disabled = true;
@@ -353,16 +381,9 @@ async function handleFetch() {
   }
 }
 
-function isValidYouTubeUrl(url) {
-  const patterns = [
-    /^(https?:\/\/)?(www\.)?youtube\.com\/watch\?v=[\w-]+/,
-    /^(https?:\/\/)?(www\.)?youtube\.com\/shorts\/[\w-]+/,
-    /^(https?:\/\/)?(www\.)?youtube\.com\/playlist\?list=[\w-]+/,
-    /^(https?:\/\/)?youtu\.be\/[\w-]+/,
-    /^(https?:\/\/)?(www\.)?youtube\.com\/embed\/[\w-]+/,
-    /^(https?:\/\/)?m\.youtube\.com\/watch\?v=[\w-]+/,
-  ];
-  return patterns.some(p => p.test(url));
+// Anything else is treated as a search
+function looksLikeLink(text) {
+  return /^(https?:\/\/|(www\.|m\.|music\.)?youtube\.com\/|youtu\.be\/)\S+$/i.test(text);
 }
 
 function setFetchLoading(loading) {
@@ -411,24 +432,24 @@ function displayVideoInfo(data) {
       const end = parseInt(values[1], 10);
       sliderRangeLabel.textContent = `${formatTime(start)} - ${formatTime(end)}`;
     });
+    timeSlider.noUiSlider.on('change', updateSizeInfo);
   } else {
     clippingSection.style.display = 'none';
   }
 
   // Handle Subtitles
-  if (data.subtitles && data.subtitles.length > 0) {
+  const manual = data.subtitles || [];
+  const automatic = data.auto_subtitles || [];
+  if (manual.length + automatic.length > 0) {
     subtitleSection.style.display = 'block';
-    
-    // Populate dropdown
     subtitleLangSelect.innerHTML = '';
-    data.subtitles.forEach(lang => {
-      const opt = document.createElement('option');
-      opt.value = lang;
-      opt.textContent = lang;
-      // Default to english if available
-      if (lang === 'en' || lang === 'en-US') opt.selected = true;
-      subtitleLangSelect.appendChild(opt);
-    });
+    addSubtitleGroup('From the uploader', manual, '');
+    addSubtitleGroup('Automatic', automatic, 'auto:');
+
+    // Prefer English, and a person's subtitles over automatic ones
+    const values = Array.from(subtitleLangSelect.options, o => o.value);
+    const preferred = ['en', 'en-US', 'en-GB', 'auto:en-orig', 'auto:en'].find(v => values.includes(v));
+    subtitleLangSelect.value = preferred || values[0];
 
     // Show/hide dropdown when checkbox toggles
     embedSubtitlesCheck.onchange = (e) => {
@@ -472,6 +493,27 @@ function displayVideoInfo(data) {
   btnDownloadSelected.disabled = true;
 
   renderFormats();
+}
+
+function addSubtitleGroup(label, languages, prefix) {
+  if (languages.length === 0) return;
+  const group = document.createElement('optgroup');
+  group.label = label;
+  languages.forEach(lang => {
+    const original = lang.endsWith('-orig');
+    const code = lang.replace(/-orig$/, '');
+    group.appendChild(new Option(`${languageName(code)}${original ? ' (original)' : ''}`, prefix + lang));
+  });
+  subtitleLangSelect.appendChild(group);
+}
+
+function languageName(code) {
+  try {
+    const name = new Intl.DisplayNames(['en'], { type: 'language' }).of(code);
+    return name && name !== code ? `${name} [${code}]` : code;
+  } catch {
+    return code;
+  }
 }
 
 function displayPlaylistInfo(data) {
@@ -686,176 +728,251 @@ function handleDownloadSelected() {
   startDownload('selected', selectedFormatId);
 }
 
-// Wrap in a promise so playlist queueing works
-function startDownloadAsync(url, action, formatId = null, title = null, thumbnail = null) {
-  return new Promise(async (resolve, reject) => {
-    resetProgress();
-    progressSection.classList.add('visible');
-    disableActions(true);
+// Options shared by single videos and playlists
+function commonOptions() {
+  return {
+    max_height: Number(maxQualitySelect.value) || null,
+    compatible: compatibilitySelect.value === '1',
+    remove_sponsors: removeSponsorsCheck.checked,
+  };
+}
 
+// Options that belong to the video being viewed
+function videoRequest(action, formatId = null) {
+  const request = {
+    url: currentUrl,
+    action,
+    format_id: formatId,
+    title: currentVideoInfo.title,
+    thumbnail: currentVideoInfo.thumbnail,
+    ...commonOptions(),
+  };
+  if (currentVideoInfo.duration > 0 && timeSlider.noUiSlider) {
+    const [start, end] = timeSlider.noUiSlider.get().map(v => parseInt(v, 10));
+    // Only a clip if the range was changed
+    if (start > 0 || end < currentVideoInfo.duration) {
+      request.start_time = formatTime(start);
+      request.end_time = formatTime(end);
+    }
+  }
+  if (embedSubtitlesCheck.checked && subtitleLangSelect.value) {
+    request.subtitle_auto = subtitleLangSelect.value.startsWith('auto:');
+    request.subtitle_lang = subtitleLangSelect.value.replace(/^auto:/, '');
+  }
+  if (audioLangSection.style.display !== 'none' && audioLangSelect.value) {
+    request.audio_lang = audioLangSelect.value;
+  }
+  return request;
+}
+
+async function startDownload(action, formatId = null) {
+  if (!currentVideoInfo) return;
+  const request = videoRequest(action, formatId);
+  try {
+    const estimate = await api('/api/estimate', request);
+    if (!estimate.enough_space && !confirm(
+      `This download needs about ${formatFileSize(estimate.needed)} while it is being processed, ` +
+      `but only ${formatFileSize(estimate.free)} is free. Download anyway?`
+    )) return;
+    await api('/api/download', request);
+    queueSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  } catch (err) {
+    showError(err.message);
+  }
+}
+
+async function downloadPlaylist(action) {
+  const selected = Array.from(playlistUl.querySelectorAll('.playlist-cb:checked'), cb => currentPlaylistEntries[cb.value]);
+  if (selected.length === 0) return showError('No videos selected!');
+
+  btnDownloadPlaylist.disabled = btnDownloadPlaylistMp3.disabled = true;
+  let added = 0;
+  let problem = '';
+  for (const video of selected) {
     try {
-      let st = null;
-      let et = null;
-      
-      // Read slider values if clipping is active
-      if (timeSlider.noUiSlider && currentVideoInfo && currentVideoInfo.duration > 0) {
-        const values = timeSlider.noUiSlider.get();
-        const startSec = parseInt(values[0], 10);
-        const endSec = parseInt(values[1], 10);
-        
-        // Only send clipping params if they actively modified the range
-        if (startSec > 0 || endSec < currentVideoInfo.duration) {
-          st = formatTime(startSec);
-          et = formatTime(endSec);
-        }
-      }
-
-      const body = { 
-        url, action,
-        start_time: st,
-        end_time: et,
-        subtitle_lang: embedSubtitlesCheck.checked ? subtitleLangSelect.value : null,
-        audio_lang: audioLangSection.style.display !== 'none' && audioLangSelect.value ? audioLangSelect.value : null,
-        title: title || (currentVideoInfo ? currentVideoInfo.title : "Unknown"),
-        thumbnail: thumbnail || (currentVideoInfo ? currentVideoInfo.thumbnail : "")
-      };
-      if (formatId) body.format_id = formatId;
-
-      const res = await fetch('/api/download', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
+      await api('/api/download', {
+        url: video.url,
+        action,
+        title: video.title,
+        thumbnail: video.thumbnail || thumbnailUrl(video.id),
+        ...commonOptions(),
       });
-
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ detail: 'Download failed' }));
-        throw new Error(err.detail?.error || err.detail || 'Download failed');
-      }
-
-      const data = await res.json();
-      currentTaskId = data.task_id;
-      
-      btnCancelDownload.style.display = 'inline-block';
-      btnCancelDownload.disabled = false;
-      btnCancelDownload.innerHTML = '⏹ Cancel Download';
-      
-      // SSE Listener wrapped in promise
-      const source = new EventSource(`/api/download/progress/${data.task_id}`);
-      progressSource = source;
-
-      source.onmessage = (event) => {
-        try {
-          const pData = JSON.parse(event.data);
-          updateProgress(pData);
-          if (pData.status === 'complete') {
-            source.close();
-            resolve();
-          } else if (pData.status === 'error') {
-            source.close();
-            reject(new Error(pData.message));
-          }
-        } catch {}
-      };
-
-      source.onerror = () => {
-        source.close();
-        reject(new Error("Connection lost"));
-      };
-
+      added++;
     } catch (err) {
-      showError(err.message || 'Failed to start download');
-      progressSection.classList.remove('visible');
-      disableActions(false);
-      reject(err);
+      problem = err.message;
     }
+  }
+  btnDownloadPlaylist.disabled = btnDownloadPlaylistMp3.disabled = false;
+  if (problem) showError(`Added ${added} of ${selected.length} videos. ${problem}`);
+  queueSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+function thumbnailUrl(videoId) {
+  return `https://img.youtube.com/vi/${videoId}/mqdefault.jpg`;
+}
+
+// ---------------------------------------------------------------------------
+// Size and disk space
+// ---------------------------------------------------------------------------
+
+let sizeRequest = 0;
+
+async function updateSizeInfo() {
+  const thisRequest = ++sizeRequest;
+  try {
+    if (!currentVideoInfo) {
+      sizeInfo.textContent = '';
+      return;
+    }
+    const actions = { 'Best Quality': 'best', 'Best MP4': 'best_mp4', 'MP3': 'audio_only' };
+    const results = await Promise.all(
+      Object.values(actions).map(action => api('/api/estimate', videoRequest(action)))
+    );
+    if (thisRequest !== sizeRequest) return; // The options changed in the meantime
+
+    sizeInfo.innerHTML = '';
+    Object.keys(actions).forEach((label, i) => {
+      const { size, height, vcodec, enough_space: enough } = results[i];
+      const item = document.createElement('span');
+      item.className = 'size-item' + (enough ? '' : ' size-warning');
+      const details = [height && `${height}p`, vcodec && codecName(vcodec), size ? `~${formatFileSize(size)}` : 'size unknown'];
+      item.innerHTML = `<strong>${label}</strong> ${escapeHtml(details.filter(Boolean).join(' · '))}${enough ? '' : ' ⚠️ not enough space'}`;
+      sizeInfo.appendChild(item);
+    });
+    const free = document.createElement('span');
+    free.className = 'size-item';
+    free.innerHTML = `<strong>Free space</strong> ${formatFileSize(results[0].free)}`;
+    sizeInfo.appendChild(free);
+  } catch {
+    if (thisRequest === sizeRequest) sizeInfo.textContent = '';
+  }
+}
+
+function codecName(codec) {
+  if (/^(avc|h264)/.test(codec)) return 'H.264';
+  if (/^av01/.test(codec)) return 'AV1';
+  if (/^vp0?9/.test(codec)) return 'VP9';
+  return codec.split('.')[0];
+}
+
+// ---------------------------------------------------------------------------
+// Download queue
+// ---------------------------------------------------------------------------
+
+const ACTIVE = ['queued', 'downloading', 'processing'];
+const STATUS_LABELS = {
+  queued: 'Waiting', downloading: 'Downloading', processing: 'Processing',
+  complete: 'Complete', error: 'Failed', cancelled: 'Cancelled',
+};
+
+function connectQueue() {
+  const source = new EventSource('/api/jobs/stream');
+  source.onopen = () => queueSection.classList.remove('disconnected');
+  source.onmessage = (event) => {
+    jobs = JSON.parse(event.data);
+    renderQueue();
+  };
+  // The browser reconnects by itself unless the connection was refused outright
+  source.onerror = () => {
+    queueSection.classList.add('disconnected');
+    if (source.readyState === EventSource.CLOSED) setTimeout(connectQueue, 3000);
+  };
+}
+
+async function jobAction(path, method = 'POST') {
+  try {
+    await api(path, {}, method);
+  } catch (err) {
+    showError(err.message);
+  }
+}
+
+function renderQueue() {
+  queueSection.style.display = jobs.length ? 'block' : 'none';
+  const active = jobs.filter(job => ACTIVE.includes(job.status)).length;
+  queueCount.textContent = active ? `${active} active` : jobs.length;
+  $('btn-cancel-all').style.display = active > 1 ? '' : 'none';
+  $('btn-clear-finished').style.display = active < jobs.length ? '' : 'none';
+  document.title = active ? `(${active}) YouTube Downloader` : 'YouTube Downloader';
+
+  // Update rows in place, so buttons keep focus and images don't flicker
+  const rows = new Map(Array.from(queueList.children, row => [row.dataset.id, row]));
+  jobs.forEach((job, index) => {
+    const row = rows.get(job.id) || createQueueRow(job);
+    rows.delete(job.id);
+    updateQueueRow(row, job);
+    if (queueList.children[index] !== row) queueList.insertBefore(row, queueList.children[index] || null);
   });
+  rows.forEach(row => row.remove());
 }
 
-function startDownload(action, formatId = null) {
-  startDownloadAsync(currentUrl, action, formatId).catch(() => {});
+function createQueueRow(job) {
+  const row = document.createElement('li');
+  row.className = 'queue-row';
+  row.dataset.id = job.id;
+  row.innerHTML = `
+    <img class="queue-thumb" src="${escapeHtml(job.thumbnail)}" alt="">
+    <div class="queue-body">
+      <div class="queue-title">${escapeHtml(job.title)}</div>
+      <div class="progress-bar-wrapper"><div class="progress-bar"></div></div>
+      <div class="queue-meta"></div>
+    </div>
+    <div class="queue-buttons"></div>
+  `;
+  row.querySelector('img').addEventListener('error', (e) => { e.target.style.visibility = 'hidden'; });
+  return row;
 }
 
-async function downloadPlaylistQueue(action = 'best_mp4') {
-  const checkboxes = Array.from(playlistUl.querySelectorAll('.playlist-cb:checked'));
-  if (checkboxes.length === 0) return showError("No videos selected!");
+function updateQueueRow(row, job) {
+  const active = ACTIVE.includes(job.status);
+  row.querySelector('.progress-bar-wrapper').style.display = active ? '' : 'none';
+  row.querySelector('.progress-bar').style.width = `${job.percentage}%`;
 
-  isDownloadingQueue = true;
-  disableActions(true);
-  btnDownloadPlaylist.disabled = true;
-  if (btnDownloadPlaylistMp3) btnDownloadPlaylistMp3.disabled = true;
+  const details = { complete: fileName(job.filepath), error: job.message }[job.status];
+  const progress = job.status === 'downloading' && job.percentage
+    ? [job.message, `${job.percentage.toFixed(1)}%`, job.speed, job.eta && `${job.eta} left`].filter(Boolean).join(' · ')
+    : job.message;
+  row.querySelector('.queue-meta').textContent = details ? `${STATUS_LABELS[job.status]}: ${details}` : progress;
 
-  for (let i = 0; i < checkboxes.length; i++) {
-    const idx = parseInt(checkboxes[i].value, 10);
-    const video = currentPlaylistEntries[idx];
-    
-    // Update UI
-    progressStatus.textContent = `Queue: ${i+1}/${checkboxes.length}`;
-    try {
-      await startDownloadAsync(video.url, action, null, video.title, video.thumbnail);
-    } catch (err) {
-      if (err.message === 'Canceled') {
-        break; // Stop queue if user manually cancels
-      }
-    }
+  // Only rebuild the buttons when they need to change
+  const state = `${job.status} ${system.file_manager} ${system.is_local}`;
+  if (row.dataset.state === state) return;
+  row.dataset.state = state;
+  row.classList.toggle('queue-error', job.status === 'error');
+  row.classList.toggle('queue-complete', job.status === 'complete');
+
+  const buttons = row.querySelector('.queue-buttons');
+  buttons.innerHTML = '';
+  if (active) {
+    addButton(buttons, 'Cancel', () => jobAction(`/api/jobs/${job.id}/cancel`));
+    return;
   }
-
-  isDownloadingQueue = false;
-  btnDownloadPlaylist.disabled = false;
-  if (btnDownloadPlaylistMp3) btnDownloadPlaylistMp3.disabled = false;
-  disableActions(false);
-  progressStatus.textContent = "Queue finished";
+  if (job.status === 'complete') addFileButtons(buttons, job.filepath);
+  else addButton(buttons, 'Try again', () => jobAction(`/api/jobs/${job.id}/retry`));
+  addButton(buttons, '✕', () => jobAction(`/api/jobs/${job.id}`, 'DELETE'), 'Remove from this list (keeps the file)');
 }
 
-function updateProgress(data) {
-  const pct = data.percentage || 0;
-  progressBar.style.width = `${pct}%`;
-  progressPercentage.textContent = `${pct.toFixed(1)}%`;
-  if (data.speed) progressSpeed.textContent = data.speed;
-  if (data.eta) progressEta.textContent = data.eta;
-
-  const statusMap = { queued: 'Queued', downloading: 'Downloading', merging: 'Merging', complete: 'Complete', error: 'Error' };
-  progressDlStatus.textContent = statusMap[data.status] || data.status;
-  
-  if (!isDownloadingQueue) {
-    progressStatus.textContent = statusMap[data.status] || 'Processing…';
+function addButton(parent, label, onClick, description = '') {
+  const button = document.createElement('button');
+  button.className = 'btn btn-sm btn-secondary';
+  button.textContent = label;
+  if (description) {
+    button.title = description;
+    button.setAttribute('aria-label', description);
   }
-
-  if (data.message) {
-    progressMessage.textContent = data.message;
-    progressMessage.style.display = 'block';
-  }
-
-  if (data.status === 'complete') {
-    progressBar.style.width = '100%';
-    progressPercentage.textContent = '100%';
-    progressCompleteText.textContent = `Saved as: ${data.filename ? data.filename.split('/').pop() : 'File'}`;
-    progressComplete.style.display = 'flex';
-    progressError.style.display = 'none';
-    btnCancelDownload.style.display = 'none';
-    disableActions(false);
-  }
-
-  if (data.status === 'error') {
-    progressErrorText.textContent = data.message || 'Download failed';
-    progressError.style.display = 'flex';
-    progressComplete.style.display = 'none';
-    btnCancelDownload.style.display = 'none';
-    disableActions(false);
-  }
+  button.addEventListener('click', onClick);
+  parent.appendChild(button);
 }
 
-function resetProgress() {
-  progressBar.style.width = '0%';
-  progressPercentage.textContent = '0%';
-  progressSpeed.textContent = '—';
-  progressEta.textContent = '—';
-  progressDlStatus.textContent = 'Queued';
-  progressStatus.textContent = 'Preparing…';
-  progressMessage.style.display = 'none';
-  progressMessage.textContent = '';
-  progressComplete.style.display = 'none';
-  progressError.style.display = 'none';
-  btnCancelDownload.style.display = 'none';
+function addFileButtons(parent, path) {
+  if (!system.is_local) return; // Files open on the computer running the app
+  const open = (how) => api(`/api/files/${how}`, { path }).catch(err => showError(err.message));
+  addButton(parent, '▶ Play', () => open('play'));
+  addButton(parent, `Show in ${system.file_manager}`, () => open('reveal'));
+}
+
+function fileName(path) {
+  return (path || '').split(/[\\/]/).pop();
 }
 
 function openMergeModal() { mergeModal.classList.add('visible'); }
@@ -889,8 +1006,8 @@ function hideAllSections() {
   videoInfoSection.classList.remove('visible');
   formatsSection.classList.remove('visible');
   actionsSection.classList.remove('visible');
-  progressSection.classList.remove('visible');
-  
+  optionsSection.classList.remove('visible');
+
   playlistInfoSection.classList.remove('visible');
   playlistInfoSection.style.display = 'none';
   
@@ -900,6 +1017,7 @@ function hideAllSections() {
 
 function showSections() {
   videoInfoSection.classList.add('visible');
+  optionsSection.classList.add('visible');
   formatsSection.classList.add('visible');
   actionsSection.classList.add('visible');
 }
@@ -907,25 +1025,21 @@ function showSections() {
 function showPlaylistSections() {
   playlistInfoSection.style.display = 'block';
   playlistInfoSection.classList.add('visible');
-  progressSection.classList.remove('visible');
+  optionsSection.classList.add('visible');
 }
 
 function showSearchResultsSection() {
   searchResultsSection.style.display = 'block';
   searchResultsSection.classList.add('visible');
-  progressSection.classList.remove('visible');
-}
-
-function disableActions(disabled) {
-  btnDownloadBest.disabled = disabled;
-  btnDownloadMp4.disabled = disabled;
-  btnDownloadAudio.disabled = disabled;
-  if (disabled) btnDownloadSelected.disabled = true;
-  else btnDownloadSelected.disabled = !selectedFormatId;
 }
 
 let errorTimeout = null;
+function showNotice(msg) {
+  showError(msg);
+  errorToast.classList.add('notice');
+}
 function showError(msg) {
+  errorToast.classList.remove('notice');
   errorToastMessage.textContent = msg;
   errorToast.classList.add('visible');
   if (errorTimeout) clearTimeout(errorTimeout);

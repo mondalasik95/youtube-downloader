@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="Local YouTube video downloader for macOS — download any YouTube video in any format" />
+  <meta name="description" content="Local YouTube video downloader for Windows, macOS and Linux" />
   <title>YouTube Downloader</title>
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/noUiSlider/15.7.1/nouislider.min.css" />
   <link rel="stylesheet" href="/static/style.css" />
@@ -32,13 +32,18 @@
     <!-- Dependency warning banner -->
     <div id="dep-banner" class="dep-banner"></div>
 
+    <div id="update-banner" class="update-banner" style="display:none">
+      <span>Your yt-dlp is more than two months old. YouTube changes often, so updating is recommended.</span>
+      <button id="btn-update-banner" class="btn btn-sm btn-primary">Update yt-dlp</button>
+    </div>
+
     <!-- URL Input -->
     <section id="url-section" class="url-section glass-card">
       <div class="url-input-wrapper">
         <input
           type="text"
           id="url-input"
-          placeholder="Paste a YouTube URL or type a search query…"
+          placeholder="Paste a video, playlist or channel link, or type a search…"
           autocomplete="off"
           spellcheck="false"
           aria-label="YouTube URL or Search Query"
@@ -49,6 +54,18 @@
         </button>
       </div>
 
+    </section>
+
+    <!-- Queue -->
+    <section id="queue-section" class="queue-section glass-card" style="display:none">
+      <div class="queue-header">
+        <h2>Downloads <span id="queue-count" class="format-count">0</span></h2>
+        <div class="queue-header-actions">
+          <button id="btn-cancel-all" class="btn btn-sm btn-secondary">Cancel all</button>
+          <button id="btn-clear-finished" class="btn btn-sm btn-secondary">Clear finished</button>
+        </div>
+      </div>
+      <ul id="queue-list" class="queue-list"></ul>
     </section>
 
     <!-- Search Results -->
@@ -126,6 +143,35 @@
       </div>
     </section>
 
+    <!-- Download options (videos and playlists) -->
+    <section id="options-section" class="options-section glass-card">
+      <h2>Download Options</h2>
+      <div class="options-grid">
+        <div class="option">
+          <label for="max-quality">Max quality</label>
+          <select id="max-quality" class="custom-select"><option value="">Highest available</option><option value="4320">8K (4320p)</option><option value="2160">4K (2160p)</option><option value="1440">1440p</option><option value="1080">1080p</option><option value="720">720p</option><option value="480">480p</option></select>
+          <p>For Best Quality, Best MP4 and playlists.</p>
+        </div>
+        <div class="option">
+          <label for="compatibility">Plays on</label>
+          <select id="compatibility" class="custom-select">
+            <option value="">Modern players (up to 8K)</option>
+            <option value="1">Almost anything (H.264, up to 1080p)</option>
+          </select>
+          <p>Pick H.264 for QuickTime, phones and older TVs.</p>
+        </div>
+        <div class="option">
+          <label class="custom-checkbox">
+            <input type="checkbox" id="remove-sponsors">
+            <span class="checkmark"></span>
+            Remove sponsor segments
+          </label>
+          <p>Looks the video up on SponsorBlock. Not used for clips.</p>
+        </div>
+      </div>
+      <div id="size-info" class="size-info" aria-live="polite"></div>
+    </section>
+
     <!-- Playlist Info -->
     <section id="playlist-info-section" class="playlist-info-section glass-card" style="display:none">
       <div class="playlist-header" style="display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 10px;">
@@ -144,7 +190,7 @@
       <div class="playlist-list-wrapper">
         <ul id="playlist-ul" class="playlist-ul"></ul>
       </div>
-      <div class="playlist-actions" style="display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap;">
+      <div class="playlist-actions" style="display: flex; gap: 10px; justify-content: flex-end; align-items: center; flex-wrap: wrap;">
         <button id="btn-download-playlist-mp3" class="btn" style="background: var(--badge-audio-only-bg); color: var(--badge-audio-only); border: 1px solid rgba(59, 130, 246, 0.2);">
            🎵 Download Selected (Best MP3)
         </button>
@@ -222,48 +268,6 @@
       </div>
     </section>
 
-    <!-- Progress -->
-    <section id="progress-section" class="progress-section">
-      <div class="glass-card progress-card">
-        <div class="progress-header">
-          <span id="progress-status" class="progress-status">Preparing…</span>
-          <span id="progress-percentage" class="progress-percentage">0%</span>
-        </div>
-        <div class="progress-bar-wrapper">
-          <div id="progress-bar" class="progress-bar" style="width:0%"></div>
-        </div>
-        <div class="progress-details">
-          <div class="progress-detail">
-            <span class="progress-detail-label">Speed</span>
-            <span id="progress-speed" class="progress-detail-value">—</span>
-          </div>
-          <div class="progress-detail">
-            <span class="progress-detail-label">ETA</span>
-            <span id="progress-eta" class="progress-detail-value">—</span>
-          </div>
-          <div class="progress-detail">
-            <span class="progress-detail-label">Status</span>
-            <span id="progress-dl-status" class="progress-detail-value">Queued</span>
-          </div>
-        </div>
-        <div id="progress-message" class="progress-message" style="display:none"></div>
-        
-        <!-- Cancel Action -->
-        <div class="progress-actions" style="margin-top: 15px; text-align: right;">
-          <button id="btn-cancel-download" class="btn btn-secondary btn-sm" style="background:var(--error-color); border:none; color:white;">
-            ⏹ Cancel Download
-          </button>
-        </div>
-
-        <div id="progress-complete" class="progress-complete" style="display:none">
-          ✅ <span id="progress-complete-text"></span>
-        </div>
-        <div id="progress-error" class="progress-complete progress-error" style="display:none">
-          ❌ <span id="progress-error-text"></span>
-        </div>
-      </div>
-    </section>
-
     </div> <!-- End view-downloader -->
 
     <!-- History View -->
@@ -275,6 +279,14 @@
         </div>
       </section>
     </div>
+
+    <footer class="app-footer">
+      <span id="download-dir"></span>
+      <span>
+        <span id="ytdlp-version"></span>
+        <button id="btn-update-ytdlp" class="link-btn" style="display:none">Update yt-dlp</button>
+      </span>
+    </footer>
 
   </div>
 
